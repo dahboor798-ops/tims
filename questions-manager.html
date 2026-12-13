@@ -111,7 +111,16 @@ tbody tr:hover { background: #f8fbfd; }
 .form-group input:focus, .form-group select:focus, .form-group textarea:focus {
   outline: none; border-color: #2c5f8a;
 }
+
 .form-group textarea { resize: vertical; min-height: 100px; }
+.image-upload-box {
+  border: 2px dashed #b8c9d9; border-radius: 12px; padding: 16px;
+  background: #f8fbfd; display: flex; flex-direction: column; gap: 10px;
+}
+.image-upload-box input[type="file"] { width: 100%; padding: 10px; border: 1px solid #d8e2ec; border-radius: 8px; background: #fff; }
+.image-preview { display: none; max-width: 100%; max-height: 260px; object-fit: contain; border-radius: 10px; background: #eef2f6; }
+.image-upload-help { color: #6b7c8f; font-size: 12px; line-height: 1.7; }
+
 .modal-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 24px; border-top: 1px solid #eef2f6; padding-top: 16px; }
 
 /* ===== الخيارات (Options) ===== */
@@ -310,8 +319,14 @@ math-virtual-keyboard, .ML__virtual-keyboard, .ML__keyboard {
       </div>
 
       <div class="form-group">
-        <label>رابط الصورة (اختياري)</label>
-        <input type="url" id="qMedia" placeholder="https://example.com/image.png">
+        <label for="qImageFile">صورة السؤال (اختياري)</label>
+        <div class="image-upload-box">
+          <input type="file" id="qImageFile" accept="image/png,image/jpeg,image/webp,image/gif">
+          <div class="image-upload-help">اختر صورة من جهازك بصيغة PNG أو JPG أو WEBP أو GIF. ستُرفع الصورة تلقائيًا عند حفظ السؤال.</div>
+          <img id="qImagePreview" class="image-preview" alt="معاينة صورة السؤال">
+          <div id="qImageStatus" class="image-upload-help">لم يتم اختيار صورة جديدة.</div>
+          <button type="button" class="btn btn-secondary btn-sm" id="btnRemoveImage" style="display:none; align-self:flex-start;">إزالة الصورة المختارة</button>
+        </div>
       </div>
 
       <!-- 1. الخيارات (تظهر للـ MCQ و CALCULATED_MCQ) -->
@@ -466,6 +481,94 @@ function toast(msg, type = 'info', ms = 3000) {
 function closeModal(id) { $('#' + id).classList.add('hidden'); }
 
 const state = { session: null, questions: [], editingQuestion: null };
+let selectedImageFile = null;
+let currentMediaUrl = null;
+let temporaryImageUrl = null;
+
+function clearTemporaryImageUrl() {
+  if (temporaryImageUrl) {
+    URL.revokeObjectURL(temporaryImageUrl);
+    temporaryImageUrl = null;
+  }
+}
+
+function showImagePreview(url, statusText = '') {
+  const preview = $('#qImagePreview');
+  const status = $('#qImageStatus');
+  if (url) {
+    preview.src = url;
+    preview.style.display = 'block';
+    status.textContent = statusText || 'معاينة الصورة.';
+  } else {
+    preview.removeAttribute('src');
+    preview.style.display = 'none';
+    status.textContent = statusText || 'لم يتم اختيار صورة.';
+  }
+  $('#btnRemoveImage').style.display = selectedImageFile || currentMediaUrl ? 'inline-flex' : 'none';
+}
+
+function handleImageSelection(file) {
+  clearTemporaryImageUrl();
+  selectedImageFile = file || null;
+
+  if (!file) {
+    showImagePreview(currentMediaUrl, currentMediaUrl ? 'الصورة الحالية محفوظة. اختر صورة جديدة لاستبدالها.' : 'لم يتم اختيار صورة.');
+    return;
+  }
+
+  if (!file.type || !file.type.startsWith('image/')) {
+    selectedImageFile = null;
+    $('#qImageFile').value = '';
+    showImagePreview(currentMediaUrl, 'الملف المختار ليس صورة صالحة.');
+    toast('يرجى اختيار ملف صورة فقط.', 'error');
+    return;
+  }
+
+  const allowedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+  if (!allowedTypes.includes(file.type)) {
+    selectedImageFile = null;
+    $('#qImageFile').value = '';
+    showImagePreview(currentMediaUrl, 'صيغة الصورة غير مدعومة.');
+    toast('الصيغ المدعومة: JPG وPNG وWEBP وGIF.', 'error');
+    return;
+  }
+
+  if (file.size > 10 * 1024 * 1024) {
+    selectedImageFile = null;
+    $('#qImageFile').value = '';
+    showImagePreview(currentMediaUrl, 'حجم الصورة أكبر من 10 ميغابايت.');
+    toast('حجم الصورة كبير. الحد الأقصى 10 ميغابايت.', 'error');
+    return;
+  }
+
+  temporaryImageUrl = URL.createObjectURL(file);
+  showImagePreview(temporaryImageUrl, `تم اختيار: ${file.name} — ستُرفع عند حفظ السؤال.`);
+}
+
+async function uploadQuestionImage(file) {
+  const extensionFromName = (file.name.split('.').pop() || '').toLowerCase();
+  const allowedExtensions = ['jpg', 'jpeg', 'png', 'webp', 'gif'];
+  const extension = allowedExtensions.includes(extensionFromName)
+    ? extensionFromName
+    : ({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' }[file.type] || 'jpg');
+
+  const safeName = `q_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${extension}`;
+  const filePath = safeName;
+
+  const { error: uploadError } = await DB.storage
+    .from('question-images')
+    .upload(filePath, file, {
+      cacheControl: '3600',
+      upsert: false,
+      contentType: file.type
+    });
+
+  if (uploadError) throw new Error('تعذر رفع الصورة إلى مستودع الصور: ' + uploadError.message);
+
+  const { data } = DB.storage.from('question-images').getPublicUrl(filePath);
+  if (!data || !data.publicUrl) throw new Error('تم رفع الصورة لكن تعذر إنشاء رابط عرضها.');
+  return data.publicUrl;
+}
 
 async function init() {
   try {
@@ -573,7 +676,11 @@ function openAddQuestion() {
   $('#qSubject').value = 'رياضيات';
   $('#qType').value = 'MCQ';
   $('#qPoints').value = '2.5';
-  $('#qMedia').value = '';
+  selectedImageFile = null;
+  currentMediaUrl = null;
+  clearTemporaryImageUrl();
+  $('#qImageFile').value = '';
+  showImagePreview(null, 'لم يتم اختيار صورة.');
   document.getElementById('mathEditor').value = '';
   $('#qTextAnswer').value = '';
   $('#qComplexOptions').value = '';
@@ -599,7 +706,11 @@ function openEditQuestion(id) {
   $('#qDifficulty').value = q.difficulty;
   $('#qCognitive').value = q.cognitive;
   $('#qPoints').value = q.points;
-  $('#qMedia').value = q.media_url || '';
+  selectedImageFile = null;
+  currentMediaUrl = q.media_url || null;
+  clearTemporaryImageUrl();
+  $('#qImageFile').value = '';
+  showImagePreview(currentMediaUrl, currentMediaUrl ? 'الصورة الحالية محفوظة. اختر صورة جديدة من جهازك لاستبدالها.' : 'لا توجد صورة مرتبطة بهذا السؤال.');
   $('#qExplanation').value = q.explanation || '';
 
   const match = q.question_text.match(/\$([^$]+)\$/);
@@ -711,12 +822,18 @@ async function saveQuestion(e) {
     const latex = mathField ? mathField.value.trim() : '';
     const finalText = latex ? (baseText ? baseText + ' <br> $' + latex + '$' : '$' + latex + '$') : baseText;
 
+    let mediaUrl = currentMediaUrl;
+    if (selectedImageFile) {
+      $('#qImageStatus').textContent = 'جارٍ رفع الصورة... يرجى الانتظار.';
+      mediaUrl = await uploadQuestionImage(selectedImageFile);
+    }
+
     const payload = {
       subject: $('#qSubject').value,
       branch: $('#qBranch').value.trim() || null,
       question_type: type,
       question_text: finalText,
-      media_url: $('#qMedia').value.trim() || null,
+      media_url: mediaUrl || null,
       options: options ? JSON.stringify(options) : null,
       correct_answer: JSON.stringify(correct_answer),
       cognitive: $('#qCognitive').value,
@@ -785,6 +902,16 @@ function bindEvents() {
   $('#btnAddQuestion').addEventListener('click', openAddQuestion);
   $('#qType').addEventListener('change', toggleQuestionTypeFields);
   $('#questionForm').addEventListener('submit', saveQuestion);
+  $('#qImageFile').addEventListener('change', (e) => {
+    handleImageSelection(e.target.files && e.target.files[0] ? e.target.files[0] : null);
+  });
+  $('#btnRemoveImage').addEventListener('click', () => {
+    selectedImageFile = null;
+    currentMediaUrl = null;
+    clearTemporaryImageUrl();
+    $('#qImageFile').value = '';
+    showImagePreview(null, 'تمت إزالة الصورة من هذا السؤال. احفظ السؤال لتأكيد التغيير.');
+  });
   
   $('#btnPreview').addEventListener('click', () => {
     // كود المعاينة المؤقتة
@@ -793,7 +920,7 @@ function bindEvents() {
     const finalText = latex ? (baseText ? baseText + ' <br> $' + latex + '$' : '$' + latex + '$') : baseText;
     const fakeQ = {
       question_text: finalText || 'نص السؤال...',
-      media_url: $('#qMedia').value || null,
+      media_url: selectedImageFile ? temporaryImageUrl : currentMediaUrl,
       question_type: $('#qType').value,
       options: ['MCQ', 'CALCULATED_MCQ'].includes($('#qType').value) ? Array.from(document.querySelectorAll('.opt-text')).map(el => ({ id: el.dataset.id, text: el.value })) : null
     };
